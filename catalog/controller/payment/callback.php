@@ -30,24 +30,24 @@ class Callback extends Controller
                 exit;
             }
 
+            $project_id = $this->config->get('payment_spectrocoin_project');
+            $client_id = $this->config->get('payment_spectrocoin_client_id');
+            $client_secret = $this->config->get('payment_spectrocoin_client_secret');
+
+            $sc_merchant_client = new SCMerchantClient(
+                $this->registry,
+                $this->session,
+                $project_id,
+                $client_id,
+                $client_secret
+            );
+
             $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
             if (stripos($contentType, 'application/json') !== false) {
                 $callback = $this->initCallbackFromJson();
                 if (! $callback) {
                     throw new InvalidArgumentException('Invalid JSON callback payload');
                 }
-
-                $project_id = $this->config->get('payment_spectrocoin_project');
-                $client_id = $this->config->get('payment_spectrocoin_client_id');
-                $client_secret = $this->config->get('payment_spectrocoin_client_secret');
-
-                $sc_merchant_client = new SCMerchantClient(
-                    $this->registry,
-                    $this->session,
-                    $project_id,
-                    $client_id,
-                    $client_secret
-                );
 
                 $order_data = $sc_merchant_client->getOrderById($callback->getUuid());
 
@@ -63,10 +63,25 @@ class Callback extends Controller
                 $receive_currency = $order_data['receiveCurrencyCode'] ?? null;
             } else {
                 $callback = $this->initCallbackFromPost();
-                $order_id = explode('-', ($callback->getOrderId()))[0];
-                $raw_status = $callback->getStatus();
-                $receive_amount = $callback->getReceiveAmount();
-                $receive_currency = $callback->getReceiveCurrency();
+                if (! $callback) {
+                    throw new InvalidArgumentException('Invalid form callback payload');
+                }
+
+                // Like the JSON callback, this is a notification: the order is
+                // read back from this project and acted on as the API reports it.
+                $orders = $sc_merchant_client->findOrdersByOrderId($callback->getOrderId());
+                if (! is_array($orders)) {
+                    throw new Exception('Order lookup failed: ' . $orders->getMessage());
+                }
+                $order_data = $callback->selectOwnOrder($orders, (string) $project_id);
+                if ($order_data === null || empty($order_data['status'])) {
+                    throw new InvalidArgumentException('Order not found in this project');
+                }
+
+                $order_id = explode('-', ($order_data['orderId']))[0];
+                $raw_status = $order_data['status'];
+                $receive_amount = $order_data['receiveAmount'] ?? null;
+                $receive_currency = $order_data['receiveCurrencyCode'] ?? null;
             }
 
             if (!$callback) {
